@@ -231,8 +231,11 @@ and until CLI-14 existed, this field was the only place either of them appeared.
 The document SHALL contain no absolute paths, timestamps, durations, machine names or tool
 versions. Two runs over unchanged source on two machines SHALL produce byte-identical JSON, for
 the same reason a baseline must (BAS-04) — so that diffing two reports shows only real change.
-ℹ️ The folder root is deliberately absent: the caller passed it, so restating it would buy
-nothing and would be the one field that broke this property.
+ℹ️ The folder root was deliberately absent: the caller passed it, so restating it would buy
+nothing and would be the one field that broke this property. Both halves stopped being true on
+2026-12-20. The caller that needs it is not always the one that passed it — ACT-12's second step
+never sees `folder` — and REP-12 restates it *relative* to where the tool ran, which keeps the
+property: still no absolute path.
 
 **REP-09 — `findings`: the evidence behind the verdict.** ✅
 The document SHALL carry every finding the run made, in the order `ChangeReport` already sorts
@@ -302,8 +305,10 @@ returns them) rather than the caller inferring the list from a unit's version so
 inference is right today and would go wrong the first time a provider wrote a file that was not one
 of them, which is the kind of coupling ML-02 exists to prevent.
 ℹ️ Paths are relative to the **folder root**, not to the repository root — REP-07 forbids the
-absolute path that would make them unambiguous. Where the two differ, a workflow stages from the
-folder root (`working-directory:`), which is what the copy-paste block in the README does.
+absolute path that would make them unambiguous. Where the two differ, a consumer resolves them
+against REP-12's `folderRoot`, which is what ACT-11's commit step does. A workflow staging by hand
+can still do it from the folder root (`working-directory:`), and that keeps working: the meaning of
+this field has not moved, on REP-04's reasoning.
 ℹ️ Adding this field does not bump `formatVersion` (REP-04), and it introduces no absolute path,
 timestamp or machine name, so REP-07 is unaffected.
 
@@ -330,6 +335,38 @@ classification with nowhere to live. `findings` carries the evidence but not the
 to, and CLS-04's floor can raise the verdict with no finding to name at all, so it cannot be
 recovered from the array either. This field is where it lives, and it is what makes an instructed
 release auditable rather than merely obedient.
+
+**REP-12 — `folderRoot`: where `writtenFiles` are relative to.** ✅ *(added 2026-12-20; REP-05's condition met)*
+The document SHALL carry `folderRoot`, the folder root the run versioned, **relative to the working
+directory the tool ran in**, with forward slashes, and `"."` when the two are the same directory.
+
+```json
+"folderRoot": "src/Mutint",
+"writtenFiles": [ "Mutint.csproj", "Vee.xml" ]
+```
+
+The demonstrated need is ACT-12's second step. It commits a verdict an earlier step produced, and
+REP-10 names those files relative to a folder the second step was never told: ACT-12 promises it
+needs only `report`. Without this field it staged them against its own working directory, which is
+right for `folder: .` and wrong for every other folder — `fatal: pathspec 'Mutint.csproj' did not
+match any files`, nothing committed, nothing tagged. Vee's own release versions `.`, so the
+repository that ships the Action never hit it; winterborn-llc/mutint, versioning `src/Mutint`, did.
+
+- Relative to the working directory because that is what the caller's own `folder` argument was
+  relative to: this is that argument restated, normalised. Every step of a composite action runs in
+  the same working directory, so the two halves of ACT-12 always agree on it.
+- Not relative to the repository root, which would mean running git to find it and would make a
+  run outside a repository a special case. Nothing here needs it: `git -C <folderRoot>` resolves
+  the rest.
+- `writtenFiles` keeps its meaning (REP-04). Re-rooting it instead would have silently moved every
+  path under a consumer that stages from the folder root, which REP-10 told them to do.
+
+ℹ️ REP-07 holds: the field is relative, so two runs over the same tree from the same place agree
+byte for byte. The one exception is a folder root a relative path cannot reach — a different drive
+on Windows — where .NET returns the absolute path; that is the only honest answer there, and no
+GitHub runner lays a checkout out that way.
+ℹ️ Present on a dry run as well. It describes where the run looked, which a dry run did too.
+ℹ️ Adding this field does not bump `formatVersion` (REP-04).
 
 ## Invocation surfaces
 
@@ -445,7 +482,7 @@ difference.
 
 **ACT-11 — `commit` and `tag`.** ✅ *(added 2026-08-09)*
 With `commit: true` the Action SHALL stage exactly the files the run reported writing (REP-10),
-commit them as `Vee: <version>`, and push to the branch that triggered the workflow. With
+resolved against the folder root the run reported (REP-12), commit them as `Vee: <version>`, and push to the branch that triggered the workflow. With
 `tag: true` it SHALL additionally create `v<version>` and push both refs **atomically**.
 
 - `tag: true` without `commit: true` SHALL fail by name. A tag names a commit; on a caller's
@@ -462,6 +499,12 @@ reason REP-10 exists: a hand-written glob misses a project added one level deepe
 blanket stage sweeps in whatever else the job has touched. TST-05's integration step mutates the
 working copy on purpose, so for this repository that second failure is not hypothetical.
 
+The paths are resolved from the report and not from the `folder` input, because in ACT-12's form
+the step that commits is not the step that was given `folder`. Until REP-12 they were resolved
+against the working directory, which is the same thing only for `folder: .`; see G-27. A report
+from a binary older than REP-12 carries no `folderRoot`, and the step falls back to `.`, which is
+exactly what it did before.
+
 `--atomic` is what makes CI-03's ordering guarantee real at the ref level. Without it a rejected
 branch push still leaves the tag on the remote, pointing at a commit that never landed — which is
 the state the "git before nuget.org" ordering exists to prevent, arrived at by a different route.
@@ -475,7 +518,8 @@ consumer for either exists yet, and an input can be added later without breaking
 **ACT-12 — `report`: versioning and committing can be separated.** ✅ *(added 2026-08-09)*
 Given `report: <path>`, the Action SHALL commit and tag the verdict in that report and SHALL NOT
 version again: the install and run steps are skipped entirely. The verdict — version and `dryRun` —
-SHALL be read from the report rather than from inputs, so the two forms cannot disagree.
+SHALL be read from the report rather than from inputs, so the two forms cannot disagree, and so
+SHALL where the run wrote (REP-12): `folder` is an input of the first step only.
 
 This exists because **versioning and committing belong at different points in a pipeline**, and a
 single step forces them together. The version must be stamped *before* the build, or the artifacts

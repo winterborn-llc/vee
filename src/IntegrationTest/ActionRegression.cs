@@ -98,7 +98,10 @@ public class ActionRegression : IDisposable
     // Running an extracted step
     // ----------------------------------------------------------------------------------------
 
-    private (int ExitCode, string Output) RunScript(string script, Dictionary<string, string> environment)
+    private (int ExitCode, string Output) RunScript(
+        string script,
+        Dictionary<string, string> environment,
+        string? workingDirectory = null)
     {
         var path = Path.Combine(this._temp, "step.sh");
         File.WriteAllText(path, script);
@@ -107,7 +110,7 @@ public class ActionRegression : IDisposable
         {
             RedirectStandardOutput = true,
             RedirectStandardError = true,
-            WorkingDirectory = this._temp
+            WorkingDirectory = workingDirectory ?? this._temp
         };
 
         foreach (var (key, value) in environment)
@@ -318,7 +321,11 @@ public class ActionRegression : IDisposable
         return folder;
     }
 
-    /// <summary>Installs, then runs, returning what the run step published.</summary>
+    /// <summary>
+    /// Installs, then runs, returning what the run step published. <paramref name="workspace"/> is
+    /// where the step runs, as <c>github.workspace</c> is on a runner; the commit step runs there
+    /// too, so a test that commits passes the repository it then commits in.
+    /// </summary>
     private (int ExitCode, string Output) InstallAndRun(
         string folder,
         string dryRun,
@@ -326,7 +333,8 @@ public class ActionRegression : IDisposable
         string maxPatch = "",
         string doNotExclude = "",
         string vnextTokenName = "",
-        string increment = "")
+        string increment = "",
+        string? workspace = null)
     {
         this.StubTheRelease(RidFor(ThisRunner.Os, ThisRunner.Arch)!);
 
@@ -342,7 +350,8 @@ public class ActionRegression : IDisposable
                 maxPatch,
                 doNotExclude,
                 vnextTokenName,
-                increment));
+                increment),
+            workspace);
     }
 
     // ----------------------------------------------------------------------------------------
@@ -1032,7 +1041,7 @@ public class ActionRegression : IDisposable
     {
         var folder = this.CreateRepository();
 
-        var run = this.InstallAndRun(folder, "false");
+        var run = this.InstallAndRun(folder, "false", workspace: folder);
         Assert.True(run.ExitCode == 0, run.Output);
 
         var result = this.RunCommitStep(folder, commit: "true", tag: "true");
@@ -1069,7 +1078,7 @@ public class ActionRegression : IDisposable
         this.Git(folder, "commit", "-m", "Nested project");
         this.Git(folder, "push", "origin", "HEAD:main");
 
-        var run = this.InstallAndRun(folder, "false");
+        var run = this.InstallAndRun(folder, "false", workspace: folder);
         Assert.True(run.ExitCode == 0, run.Output);
 
         var result = this.RunCommitStep(folder, commit: "true", tag: "false");
@@ -1090,7 +1099,7 @@ public class ActionRegression : IDisposable
     {
         var folder = this.CreateRepository();
 
-        var run = this.InstallAndRun(folder, "false");
+        var run = this.InstallAndRun(folder, "false", workspace: folder);
         Assert.True(run.ExitCode == 0, run.Output);
 
         File.WriteAllText(Path.Combine(folder, "Widget.cs"), "namespace Widgets; public class Widget { int x; }");
@@ -1122,7 +1131,7 @@ public class ActionRegression : IDisposable
     {
         var folder = this.CreateRepository();
 
-        var run = this.InstallAndRun(folder, "false");
+        var run = this.InstallAndRun(folder, "false", workspace: folder);
         Assert.True(run.ExitCode == 0, run.Output);
 
         File.WriteAllText(Path.Combine(folder, "manifest.yml"), "default: v2.4.0\n");
@@ -1151,7 +1160,7 @@ public class ActionRegression : IDisposable
     {
         var folder = this.CreateRepository();
 
-        var run = this.InstallAndRun(folder, "false");
+        var run = this.InstallAndRun(folder, "false", workspace: folder);
         Assert.True(run.ExitCode == 0, run.Output);
         var report = this.PublishedOutputs()["report"];
 
@@ -1168,6 +1177,68 @@ public class ActionRegression : IDisposable
         var remote = this.RemoteOf(folder);
         Assert.Contains("Vee: 2.4.0", this.Git(remote, "log", "-1", "--pretty=%s").Output);
         Assert.Contains("v2.4.0", this.Git(remote, "tag", "--list").Output);
+    }
+
+    /// <summary>
+    /// REP-12, and G-27: the folder the run versioned is wherever the caller pointed it, not the
+    /// workspace. REP-10 names the files relative to that folder, so a commit step that staged them
+    /// from the workspace failed with "pathspec 'App.csproj' did not match any files" for every
+    /// folder but '.'. Every other commit test here versions the workspace itself, which is the one
+    /// layout where that cannot show.
+    /// <para>
+    /// The folder is passed relative to the workspace, the way a workflow writes it, and the
+    /// two-step form's second step is told nothing but the report - which is ACT-12's promise.
+    /// </para>
+    /// </summary>
+    [Theory]
+    [InlineData("src/App", false)]
+    [InlineData("src/App", true)]
+    [InlineData(".", false)]
+    [InlineData(".", true)]
+    public void TheBumpIsCommittedWhereverTheFolderIs(string folder, bool twoStep)
+    {
+        var workspace = this.CreateRepository();
+        var root = Path.Combine(workspace, folder);
+        string[] expected = ["Vee.xml", "Widgets.csproj"];
+
+        if (folder != ".")
+        {
+            // A project of its own under the folder, beside the one the repository root holds,
+            // which this run must neither version nor commit.
+            Directory.CreateDirectory(root);
+            File.WriteAllText(Path.Combine(root, "App.csproj"), """
+                <Project Sdk="Microsoft.NET.Sdk">
+                   <PropertyGroup>
+                      <AssemblyVersion>2.3.4</AssemblyVersion>
+                   </PropertyGroup>
+                </Project>
+                """);
+            File.WriteAllText(Path.Combine(root, "App.cs"), "namespace App; public class App { }");
+            this.Git(workspace, "add", "-A");
+            this.Git(workspace, "commit", "-m", "App");
+            this.Git(workspace, "push", "origin", "HEAD:main");
+            expected = [$"{folder}/App.csproj", $"{folder}/Vee.xml"];
+        }
+
+        var run = this.InstallAndRun(folder, "false", workspace: workspace);
+        Assert.True(run.ExitCode == 0, run.Output);
+
+        var environment = this.CommitEnvironment(workspace, commit: "true", tag: "true");
+        if (twoStep)
+        {
+            environment["VEE_REPORT"] = this.PublishedOutputs()["report"];
+            environment["VEE_RUN_REPORT"] = string.Empty;
+        }
+
+        var result = this.RunScript(Script(2), environment, workspace);
+        Assert.True(result.ExitCode == 0, result.Output);
+
+        var remote = this.RemoteOf(workspace);
+        Assert.Contains("v2.4.0", this.Git(remote, "tag", "--list").Output);
+        Assert.Equal(
+            expected,
+            this.Git(remote, "show", "--name-only", "--pretty=", "v2.4.0").Output
+                .Split('\n', StringSplitOptions.RemoveEmptyEntries));
     }
 
     /// <summary>
@@ -1197,7 +1268,7 @@ public class ActionRegression : IDisposable
     public void CommittingWithNoReportAtAllIsNamed()
     {
         var folder = this.CreateRepository();
-        Assert.True(this.InstallAndRun(folder, "false").ExitCode == 0);
+        Assert.True(this.InstallAndRun(folder, "false", workspace: folder).ExitCode == 0);
 
         var environment = this.CommitEnvironment(folder, commit: "true", tag: "false");
         environment["VEE_RUN_REPORT"] = string.Empty;
@@ -1214,7 +1285,7 @@ public class ActionRegression : IDisposable
     {
         var folder = this.CreateRepository();
 
-        var run = this.InstallAndRun(folder, "false");
+        var run = this.InstallAndRun(folder, "false", workspace: folder);
         Assert.True(run.ExitCode == 0, run.Output);
 
         var result = this.RunCommitStep(folder, commit: "false", tag: "false");
@@ -1232,7 +1303,7 @@ public class ActionRegression : IDisposable
     public void TaggingWithoutCommittingIsRejected()
     {
         var folder = this.CreateRepository();
-        Assert.True(this.InstallAndRun(folder, "false").ExitCode == 0);
+        Assert.True(this.InstallAndRun(folder, "false", workspace: folder).ExitCode == 0);
 
         var result = this.RunCommitStep(folder, commit: "false", tag: "true");
 
@@ -1249,7 +1320,7 @@ public class ActionRegression : IDisposable
     public void CommittingADryRunIsRejected()
     {
         var folder = this.CreateRepository();
-        Assert.True(this.InstallAndRun(folder, "true").ExitCode == 0);
+        Assert.True(this.InstallAndRun(folder, "true", workspace: folder).ExitCode == 0);
 
         var result = this.RunCommitStep(folder, commit: "true", tag: "true");
 
@@ -1267,7 +1338,7 @@ public class ActionRegression : IDisposable
     public void AnUnrecognisedCommitOrTagValueIsRejected(string commit, string tag)
     {
         var folder = this.CreateRepository();
-        Assert.True(this.InstallAndRun(folder, "false").ExitCode == 0);
+        Assert.True(this.InstallAndRun(folder, "false", workspace: folder).ExitCode == 0);
 
         var result = this.RunCommitStep(folder, commit, tag);
 
@@ -1285,7 +1356,7 @@ public class ActionRegression : IDisposable
     public void ARejectedBranchPushTakesTheTagWithIt()
     {
         var folder = this.CreateRepository();
-        Assert.True(this.InstallAndRun(folder, "false").ExitCode == 0);
+        Assert.True(this.InstallAndRun(folder, "false", workspace: folder).ExitCode == 0);
 
         // A second clone lands a commit on main while this run was working.
         var other = Path.Combine(this._temp, "other");
@@ -1317,7 +1388,7 @@ public class ActionRegression : IDisposable
         this.Git(folder, "config", "user.name", "Release Bot");
         this.Git(folder, "config", "user.email", "release@example.invalid");
 
-        Assert.True(this.InstallAndRun(folder, "false").ExitCode == 0);
+        Assert.True(this.InstallAndRun(folder, "false", workspace: folder).ExitCode == 0);
         Assert.True(this.RunCommitStep(folder, commit: "true", tag: "false").ExitCode == 0);
 
         Assert.Equal(
@@ -1337,7 +1408,7 @@ public class ActionRegression : IDisposable
         this.Git(folder, "push", "-u", "origin", "release");
         this.Git(folder, "checkout", "--detach", "HEAD");
 
-        Assert.True(this.InstallAndRun(folder, "false").ExitCode == 0);
+        Assert.True(this.InstallAndRun(folder, "false", workspace: folder).ExitCode == 0);
         Assert.True(this.RunCommitStep(folder, "true", "false", branch: "release").ExitCode == 0);
 
         var remote = this.RemoteOf(folder);

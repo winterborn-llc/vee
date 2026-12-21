@@ -29,7 +29,8 @@ internal static class JsonChangeReport
         Version newVersion,
         bool isDryRun,
         IReadOnlyList<string>? writtenFiles = null,
-        VersionType? instructedChange = null)
+        VersionType? instructedChange = null,
+        string? folderRoot = null)
     {
         return new JsonReportDocument
         {
@@ -49,6 +50,15 @@ internal static class JsonChangeReport
             // REP-09. The order is ChangeReport's, which is already the sorted one, so this
             // formatter stays a formatter: no re-sorting here, and REP-07 holds for free.
             Findings = [.. report.Findings.Select(JsonReportFinding.From)],
+
+            // REP-12. Relative to where the tool ran, which is what the caller's own folder argument
+            // was relative to, so this is that argument restated rather than a new fact - and REP-07
+            // keeps the absolute path out. GetRelativePath already answers "." for the directory
+            // itself; only the separator needs normalising, so a Windows run reports what a Linux
+            // one does.
+            FolderRoot = folderRoot == null
+                ? "."
+                : Path.GetRelativePath(Environment.CurrentDirectory, folderRoot).Replace('\\', '/'),
 
             // REP-10. Sorted and deduplicated here rather than left to the order the providers
             // happened to write in: two units can legitimately share a version location, and REP-07

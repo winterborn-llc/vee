@@ -31,7 +31,8 @@ public class TestJsonChangeReport
         string newVersion = "3.0.0",
         bool isDryRun = false,
         IReadOnlyList<string>? writtenFiles = null,
-        VersionType? instructedChange = null)
+        VersionType? instructedChange = null,
+        string? folderRoot = null)
     {
         var json = JsonChangeReport.Render(JsonChangeReport.Build(
             report,
@@ -39,7 +40,8 @@ public class TestJsonChangeReport
             new Version(newVersion),
             isDryRun,
             writtenFiles,
-            instructedChange));
+            instructedChange,
+            folderRoot));
         return JsonDocument.Parse(json).RootElement.Clone();
     }
 
@@ -51,19 +53,19 @@ public class TestJsonChangeReport
         Assert.Equal(
             [
                 "formatVersion", "dryRun", "changeType", "detectedChangeType", "oldVersion",
-                "newVersion", "findings", "writtenFiles"
+                "newVersion", "findings", "folderRoot", "writtenFiles"
             ],
             root.EnumerateObject().Select(p => p.Name));
     }
 
     /// <summary>
     /// REP-05 - the fields that were weighed and deliberately left out stay out. Findings were
-    /// among them until REP-09 gave them a consumer and the written-file list until REP-10 did;
-    /// discovered units were not, and are still absent on the original grounds.
+    /// among them until REP-09 gave them a consumer and the written-file list until REP-10 did,
+    /// and the folder root (REP-07) until ACT-12's second step needed it (REP-12); discovered
+    /// units were not, and are still absent on the original grounds.
     /// </summary>
     [Theory]
     [InlineData("units")]
-    [InlineData("folderRoot")]
     public void TheOmittedFieldsAreAbsent(string name)
     {
         Assert.False(Render(Report(VersionType.Major)).TryGetProperty(name, out _));
@@ -379,13 +381,39 @@ public class TestJsonChangeReport
         Assert.Empty(written.EnumerateArray());
     }
 
+    // --------------------------------------------------------------------------------------
+    // REP-12 - where the written files are relative to
+    // --------------------------------------------------------------------------------------
+
+    private static string? FolderRoot(params string[] belowWorkingDirectory) =>
+        Render(Report(), folderRoot: Path.Combine([Environment.CurrentDirectory, .. belowWorkingDirectory]))
+            .GetProperty("folderRoot").GetString();
+
+    /// <summary>
+    /// REP-12 - relative to where the tool ran, with forward slashes on every OS, so ACT-12's
+    /// second step can stage REP-10's paths against it without being told <c>folder</c> again.
+    /// </summary>
+    [Fact]
+    public void TheFolderRootIsRelativeToTheWorkingDirectory()
+    {
+        Assert.Equal("src/Mutint", FolderRoot("src", "Mutint"));
+    }
+
+    /// <summary>REP-12 - the default <c>folder: .</c>, spelled the way git and a shell both take it.</summary>
+    [Fact]
+    public void TheWorkingDirectoryItselfIsDot()
+    {
+        Assert.Equal(".", FolderRoot());
+    }
+
     /// <summary>REP-07 - nothing machine-specific, so two machines agree.</summary>
     [Fact]
     public void NothingMachineSpecificReachesTheDocument()
     {
         var json = JsonChangeReport.Render(
             JsonChangeReport.Build(Report(VersionType.Major),
-                new Version("2.3.4"), new Version("3.0.0"), isDryRun: false));
+                new Version("2.3.4"), new Version("3.0.0"), isDryRun: false,
+                folderRoot: Path.Combine(Environment.CurrentDirectory, "src")));
 
         Assert.DoesNotContain(Path.GetTempPath(), json);
         Assert.DoesNotContain(Environment.CurrentDirectory, json);

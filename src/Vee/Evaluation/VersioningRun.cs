@@ -132,7 +132,8 @@ internal static class VersioningRun
             newVersion,
             options.IsDryRun,
             writtenFiles,
-            options.InstructedChange);
+            options.InstructedChange,
+            options.FolderRoot);
 
         if (options.JsonReportPath.Length > 0)
         {

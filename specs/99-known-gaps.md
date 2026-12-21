@@ -230,6 +230,23 @@ not rewritten here. What the incident says for next time is narrow and worth sta
 the second commit lands** — so hold the branch, or land the second commit before anything else can.
 *Satisfies:* CLI-13. *Relates to:* ACT-02, ACT-10, CI-05, TOK-01, G-20.
 
+**G-27 — `commit: true` failed for any `folder` but `.`.** ✅ Resolved by **REP-12**
+ACT-11's commit step staged REP-10's `writtenFiles` with `git add --pathspec-from-file=-` in the
+workspace root, and those paths are relative to the **folder root**. The two agree only for
+`folder: .`, which is all this repository's own release ever versions, so nothing here caught it.
+winterborn-llc/mutint versions `src/Mutint` in ACT-12's two-step form and its release job, on
+v21.3.4, died with `fatal: pathspec 'Mutint.csproj' did not match any files`: nothing committed,
+tagged or pushed. The README's "only the first step needs it" was false for every subfolder.
+
+The fix adds a field rather than re-rooting `writtenFiles` (REP-04): the report now says where the
+run was (`folderRoot`, relative to the tool's working directory), and the step stages with
+`git -C "$folderRoot"`. The second step still needs nothing but `report`.
+
+ℹ️ Why the tests missed it: `ActionRegression` ran every fixture with the folder *as* the repository,
+so folder root and workspace were always the same directory — the one layout where the bug cannot
+show. The fixtures now also version a subfolder of the workspace, in both forms.
+*Satisfies:* REP-12, ACT-11, ACT-12. *Relates to:* REP-07, REP-10.
+
 **G-24 — Reading Swift needed a Swift toolchain, and that failed in the field.** ✅ Resolved by
 **SIG-20**
 D-02 chose the toolchain's symbol graph over a hand-rolled parser, and the reasoning was sound: the

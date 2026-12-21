@@ -199,8 +199,8 @@ from the tool falling over.
     folder: src
 ```
 
-Only the first step needs it. The second takes its verdict from `report` and touches whatever the
-first one wrote.
+Only the first step needs it. The second takes its verdict from `report`, and the report also
+records the folder, so it commits exactly the files the first step wrote, wherever they are.
 
 ### Checking a pull request without releasing
 
