@@ -80,6 +80,20 @@ public class JsonReportDocument
     public IReadOnlyList<JsonReportFinding> Findings { get; init; } = [];
 
     /// <summary>
+    /// REP-12 - the folder root the run versioned, relative to the working directory the tool ran
+    /// in, with forward slashes; "." when they are the same. It is what <see cref="WrittenFiles"/>
+    /// are relative to, and it is here because the step that stages them is not always the step
+    /// that was given the folder: ACT-12's second step only ever sees this document.
+    /// <para>
+    /// Relative rather than absolute, so REP-07 still holds - which is why it was left out at first,
+    /// and why it could come back once a consumer needed it.
+    /// </para>
+    /// </summary>
+    [JsonPropertyName("folderRoot")]
+    [JsonPropertyOrder(7)]
+    public string FolderRoot { get; init; } = ".";
+
+    /// <summary>
     /// REP-10 - every file the run changed, folder-root-relative with forward slashes, sorted and
     /// deduplicated. This is what a workflow stages: the alternative is a hand-maintained path list
     /// in someone's YAML, which goes stale silently the first time a project moves and produces a
@@ -91,6 +105,6 @@ public class JsonReportDocument
     /// </para>
     /// </summary>
     [JsonPropertyName("writtenFiles")]
-    [JsonPropertyOrder(7)]
+    [JsonPropertyOrder(8)]
     public IReadOnlyList<string> WrittenFiles { get; init; } = [];
 }

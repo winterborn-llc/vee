@@ -457,7 +457,15 @@ runs:
         # REP-10: exactly what the run wrote, and nothing else. A hand-written path list goes
         # stale silently, and `git add -u` would sweep in whatever else the job has touched -
         # test debris, build output - and put it in a release commit.
-        jq -r '.writtenFiles[]' "$report" | git add --pathspec-from-file=-
+        #
+        # Those paths are relative to the folder root, and REP-12 says where that is, relative to
+        # this working directory - which every step of this action shares. It comes from the
+        # report and not the `folder` input because in the two-step form (ACT-12) this invocation
+        # was never given `folder`. Staging from here instead was G-27: right for `folder: .`,
+        # "pathspec did not match" for anything else. A report from a binary older than REP-12
+        # has no folderRoot, and `.` is what this step always assumed for those.
+        folder_root=$(jq -r '.folderRoot // "."' "$report")
+        jq -r '.writtenFiles[]' "$report" | git -C "$folder_root" add --pathspec-from-file=-
         git commit -m "Vee: $version"
 
         # `HEAD:` because actions/checkout leaves a detached HEAD at the triggering commit.
